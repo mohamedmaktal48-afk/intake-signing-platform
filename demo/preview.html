@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client Intake Signing — demo</title>
+<style>
+  :root{--teal:#1f6f6f;--ink:#1a2e2e;}
+  *{box-sizing:border-box;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;}
+  body{margin:0;background:#eef3f3;color:var(--ink);}
+  .wrap{max-width:680px;margin:0 auto;padding:18px;}
+  h1{font-size:20px;color:var(--teal);margin:6px 0 2px;}
+  .sub{color:#5b6b6b;font-size:13px;margin-bottom:16px;}
+  .demoTag{display:inline-block;background:#fde68a;color:#7c5e10;font-size:11px;font-weight:700;border-radius:6px;padding:2px 8px;margin-bottom:10px;}
+  .card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:14px;}
+  label{display:block;font-size:12px;font-weight:600;color:#3a4a4a;margin:10px 0 4px;}
+  input,select{width:100%;padding:10px;border:1px solid #cdd9d9;border-radius:8px;font-size:15px;}
+  input[readonly]{background:#eef2f2;color:#3a4a4a;cursor:default;}
+  .row{display:flex;gap:10px;} .row>div{flex:1;}
+  canvas#pad{width:100%;height:180px;border:2px dashed #9fb6b6;border-radius:10px;background:#fbfdfd;touch-action:none;}
+  .pad-tools{display:flex;justify-content:space-between;align-items:center;margin-top:6px;}
+  button{background:var(--teal);color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:15px;font-weight:600;cursor:pointer;}
+  button.ghost{background:#e7eded;color:#3a4a4a;}
+  #go{width:100%;padding:15px;font-size:16px;}
+  #status{margin-top:12px;font-size:14px;} .ok{color:#137a37;} .err{color:#b3261e;} a{color:var(--teal);}
+  .hint{font-size:11px;color:#7a8a8a;margin-top:2px;}
+  .doclist{display:flex;flex-direction:column;gap:8px;margin-top:4px;}
+  .docbtn{width:100%;text-align:left;background:#f1f6f6;color:#224444;border:1px solid #d7e3e3;display:flex;justify-content:space-between;align-items:center;font-weight:600;}
+  .docbtn .go{color:var(--teal);font-size:13px;}
+  .modal{display:none;position:fixed;inset:0;background:rgba(20,30,30,.6);z-index:50;justify-content:center;overflow:auto;}
+  .modal-box{background:#fff;border-radius:12px;max-width:780px;width:calc(100% - 24px);margin:18px auto;overflow:hidden;}
+  .modal-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #e3eaea;position:sticky;top:0;background:#fff;z-index:2;}
+  .modal-head b{font-size:15px;color:var(--teal);}
+  .modal-head button{padding:8px 14px;}
+  #modalBody{padding:24px;background:#eef2f2;}
+  .ph{background:#fff;border:1px dashed #cdd9d9;border-radius:8px;padding:40px 20px;text-align:center;color:#7a8a8a;font-size:13px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <span class="demoTag">DEMO — fake data, no backend</span>
+  <h1>Client Intake Signing</h1>
+  <div class="sub">Pick the client, confirm it's the right person, and have them sign once. Everything else is already filled in. In the live app the signature is stamped onto the original intake PDFs and saved to the client's folder.</div>
+
+  <div class="card">
+    <label>Client</label>
+    <select id="client"><option value="">Loading clients…</option></select>
+    <div class="row">
+      <div><label>Client name</label><input id="ClientName" readonly tabindex="-1" placeholder="—"></div>
+      <div><label>Date of birth</label><input id="DOB" readonly tabindex="-1" placeholder="—"></div>
+    </div>
+    <div id="dateWrap" style="display:none;">
+      <label>Service start date <span class="hint">(enter the client's intake / service start date)</span></label>
+      <input id="SigDate" placeholder="MM/DD/YYYY" inputmode="numeric" autocomplete="off">
+    </div>
+    <div class="hint" id="dataNote"></div>
+  </div>
+
+  <div class="card">
+    <label>Documents in this packet</label>
+    <div id="docList" class="doclist"></div>
+    <div class="hint">In the live app, tapping a document renders the real PDF (blank before signing, signed copy after).</div>
+  </div>
+
+  <div class="card">
+    <label>Client signature</label>
+    <canvas id="pad"></canvas>
+    <div class="pad-tools">
+      <span class="sub" style="margin:0;">Sign once — stamped on every client signature line.</span>
+      <button type="button" class="ghost" onclick="clearPad()">Clear</button>
+    </div>
+  </div>
+
+  <button id="go" onclick="run()">Generate &amp; file signed documents</button>
+  <div id="status"></div>
+</div>
+
+<div id="modal" class="modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div class="modal-head"><b id="modalTitle"></b><button type="button" class="ghost" onclick="closeModal()">Close</button></div>
+    <div id="modalBody"></div>
+  </div>
+</div>
+
+<script>
+  /* ===== DEMO STUB — entirely fake data, no Google backend ===== */
+  const SAMPLE_CLIENTS = [
+    {id:'a', name:'Jane Doe'},
+    {id:'b', name:'John Smith'},
+    {id:'c', name:'Alex Johnson'},
+    {id:'d', name:'Maria Garcia'},
+    {id:'e', name:'Sam Patel'}    // intentionally has no record -> manual-date state
+  ];
+  const STUB = { getClients:()=>SAMPLE_CLIENTS, getTemplates:()=>[], saveSigned:(f,files)=>({ok:true,count:2,folderUrl:'#'}) };
+  const google = { script: { get run(){
+    let ok=()=>{}, er=()=>{};
+    const api={ withSuccessHandler(f){ok=f;return api;}, withFailureHandler(f){er=f;return api;} };
+    Object.keys(STUB).forEach(k=>{ api[k]=(...a)=>{ setTimeout(()=>{ try{ok(STUB[k](...a));}catch(e){er(e);} },150); }; });
+    return api;
+  }}};
+
+  // CLIENT_DATA — fake; in the live app you'd pull this from your records system.
+  const CLIENT_DATA = {
+    "Jane Doe":     {dob:"01/15/1990", intake:"03/04/2024"},
+    "John Smith":   {dob:"07/22/1988", intake:"02/11/2024"},
+    "Alex Johnson": {dob:"11/30/1995", intake:"04/22/2024"},
+    "Maria Garcia": {dob:"06/03/1979", intake:"01/28/2024"}
+    // Sam Patel omitted -> shows the manual date-entry state
+  };
+  const DOC_LABELS = { "Consent Form.pdf":"Consent Form", "Intake Form.pdf":"Intake Form" };
+
+  function gs(fn,...a){return new Promise((res,rej)=>google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](...a));}
+  const cleanName=n=>(n||'').replace(/\s*\(.*?\)\s*$/,'').trim();
+  function lookup(name){return CLIENT_DATA[name]||CLIENT_DATA[cleanName(name)]||null;}
+
+  gs('getClients').then(list=>{
+    const s=document.getElementById('client');
+    s.innerHTML='<option value="">— select client —</option>';
+    list.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.name;o.dataset.name=c.name;s.appendChild(o);});
+  });
+
+  document.getElementById('client').addEventListener('change',e=>{
+    const name=e.target.selectedOptions[0]?.dataset.name||'';
+    const rec=lookup(name);
+    document.getElementById('ClientName').value=cleanName(name);
+    const dob=document.getElementById('DOB'), sd=document.getElementById('SigDate'),
+          wrap=document.getElementById('dateWrap'), note=document.getElementById('dataNote');
+    if(rec&&rec.dob){ dob.value=rec.dob; dob.readOnly=true; } else { dob.value=''; dob.readOnly=false; }
+    if(rec&&rec.intake){ sd.value=rec.intake; sd.readOnly=true; wrap.style.display='none'; note.textContent=''; }
+    else { sd.value=''; sd.readOnly=false; wrap.style.display='block';
+      note.textContent='No date on record — enter the service start date to sign.'; note.style.color='#7a8a8a'; }
+  });
+
+  const pad=document.getElementById('pad'); let ctx,drawing=false,hasInk=false;
+  function fit(){const r=pad.getBoundingClientRect();pad.width=r.width*2;pad.height=r.height*2;ctx=pad.getContext('2d');ctx.scale(2,2);ctx.lineWidth=2.2;ctx.lineCap='round';ctx.strokeStyle='#0b2440';}
+  function P(e){const r=pad.getBoundingClientRect();const t=e.touches?e.touches[0]:e;return{x:t.clientX-r.left,y:t.clientY-r.top};}
+  function start(e){drawing=true;const p=P(e);ctx.beginPath();ctx.moveTo(p.x,p.y);e.preventDefault();}
+  function move(e){if(!drawing)return;const p=P(e);ctx.lineTo(p.x,p.y);ctx.stroke();hasInk=true;e.preventDefault();}
+  function end(){drawing=false;}
+  function clearPad(){ctx.clearRect(0,0,pad.width,pad.height);hasInk=false;document.getElementById('status').textContent='';}
+  window.addEventListener('load',fit);window.addEventListener('resize',fit);
+  ['mousedown','touchstart'].forEach(ev=>pad.addEventListener(ev,start));
+  ['mousemove','touchmove'].forEach(ev=>pad.addEventListener(ev,move));
+  ['mouseup','touchend','mouseleave'].forEach(ev=>pad.addEventListener(ev,end));
+
+  function buildDocList(){
+    const dl=document.getElementById('docList'); dl.innerHTML='';
+    Object.keys(DOC_LABELS).forEach(name=>{
+      const b=document.createElement('button'); b.type='button'; b.className='docbtn';
+      b.innerHTML='<span>'+DOC_LABELS[name]+'</span><span class="go">Preview ›</span>';
+      b.onclick=()=>preview(name); dl.appendChild(b);
+    });
+  }
+  function openModal(t){ document.getElementById('modalTitle').textContent=t; document.getElementById('modal').style.display='flex'; }
+  function closeModal(){ document.getElementById('modal').style.display='none'; }
+  function preview(name){
+    openModal(DOC_LABELS[name]||name);
+    document.getElementById('modalBody').innerHTML='<div class="ph">In the live app, the actual PDF for <b>'+DOC_LABELS[name]+'</b> renders here (pdf.js).<br>Blank form before signing; the signed copy after the client signs.</div>';
+  }
+  buildDocList();
+
+  async function run(){
+    const st=document.getElementById('status'); st.textContent='';
+    const folder=document.getElementById('client').value;
+    if(!folder){st.className='err';st.textContent='Pick a client first.';return;}
+    if(!hasInk){st.className='err';st.textContent='Please capture the client signature.';return;}
+    if(!document.getElementById('SigDate').value.trim()){st.className='err';st.textContent='Enter the service start date before signing.';return;}
+    const go=document.getElementById('go'); go.disabled=true; st.className='';
+    for(const s of ['Loading original PDFs…','Signing Consent Form.pdf…','Signing Intake Form.pdf…','Saving to client folder…']){ st.textContent=s; await new Promise(r=>setTimeout(r,250)); }
+    const r=await gs('saveSigned',folder,[1,2]);
+    st.className='ok'; st.innerHTML='✓ '+r.count+' documents signed &amp; saved. <a href="#" onclick="return false">Open folder</a>';
+    go.disabled=false;
+  }
+</script>
+</body>
+</html>

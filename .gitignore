@@ -1,0 +1,21 @@
+# Your blank PDFs live in Drive, not in git — don't accidentally commit them
+templates/*.pdf
+templates/*.PDF
+
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Never commit real client data or deployment secrets
+client_data*.csv
+client_data*.json
+**/CLIENT_DATA.local.*

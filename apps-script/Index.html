@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.min.js"></script>
+<style>
+  :root{--teal:#1f6f6f;--ink:#1a2e2e;}
+  *{box-sizing:border-box;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;}
+  body{margin:0;background:#eef3f3;color:var(--ink);}
+  .wrap{max-width:680px;margin:0 auto;padding:18px;}
+  h1{font-size:20px;color:var(--teal);margin:6px 0 2px;}
+  .sub{color:#5b6b6b;font-size:13px;margin-bottom:16px;}
+  .card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 1px 4px rgba(0,0,0,.08);margin-bottom:14px;}
+  label{display:block;font-size:12px;font-weight:600;color:#3a4a4a;margin:10px 0 4px;}
+  input,select{width:100%;padding:10px;border:1px solid #cdd9d9;border-radius:8px;font-size:15px;}
+  input[readonly]{background:#eef2f2;color:#3a4a4a;cursor:default;}
+  .row{display:flex;gap:10px;} .row>div{flex:1;}
+  canvas#pad{width:100%;height:180px;border:2px dashed #9fb6b6;border-radius:10px;background:#fbfdfd;touch-action:none;}
+  .pad-tools{display:flex;justify-content:space-between;align-items:center;margin-top:6px;}
+  button{background:var(--teal);color:#fff;border:0;border-radius:8px;padding:12px 18px;font-size:15px;font-weight:600;cursor:pointer;}
+  button.ghost{background:#e7eded;color:#3a4a4a;}
+  #go{width:100%;padding:15px;font-size:16px;}
+  #status{margin-top:12px;font-size:14px;} .ok{color:#137a37;} .err{color:#b3261e;} a{color:var(--teal);}
+  .hint{font-size:11px;color:#7a8a8a;margin-top:2px;}
+  .doclist{display:flex;flex-direction:column;gap:8px;margin-top:4px;}
+  .docbtn{width:100%;text-align:left;background:#f1f6f6;color:#224444;border:1px solid #d7e3e3;display:flex;justify-content:space-between;align-items:center;font-weight:600;}
+  .docbtn .go{color:var(--teal);font-size:13px;}
+  .modal{display:none;position:fixed;inset:0;background:rgba(20,30,30,.6);z-index:50;justify-content:center;overflow:auto;}
+  .modal-box{background:#fff;border-radius:12px;max-width:780px;width:calc(100% - 24px);margin:18px auto;overflow:hidden;}
+  .modal-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid #e3eaea;position:sticky;top:0;background:#fff;z-index:2;}
+  .modal-head b{font-size:15px;color:var(--teal);}
+  .modal-head button{padding:8px 14px;}
+  #modalBody{padding:12px;background:#eef2f2;}
+  .pdfpage{width:100%;height:auto;display:block;margin:0 auto 12px;box-shadow:0 1px 5px rgba(0,0,0,.18);border-radius:4px;background:#fff;}
+  #modalOpen{display:none;margin:0 14px 14px;font-size:13px;font-weight:600;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- TODO: change this heading to your organization's name -->
+  <h1>Client Intake Signing</h1>
+  <div class="sub">Pick the client, confirm it's the right person, and have them sign once. Everything else is already filled in. The signature is stamped onto the original intake PDFs and saved to the client's folder.</div>
+
+  <div class="card">
+    <label>Client</label>
+    <select id="client"><option value="">Loading clients…</option></select>
+    <div class="row">
+      <div><label>Client name</label><input id="ClientName" readonly tabindex="-1" placeholder="—"></div>
+      <div><label>Date of birth</label><input id="DOB" readonly tabindex="-1" placeholder="—"></div>
+    </div>
+    <div id="dateWrap" style="display:none;">
+      <label>Service start date <span class="hint">(enter the client's intake / service start date)</span></label>
+      <input id="SigDate" placeholder="MM/DD/YYYY" inputmode="numeric" autocomplete="off">
+    </div>
+    <div class="hint" id="dataNote"></div>
+  </div>
+
+  <div class="card">
+    <label>Documents in this packet</label>
+    <div id="docList" class="doclist"></div>
+    <div class="hint">Tap a document to preview it. Before signing you'll see the blank form; once the client signs, the preview shows the signed copy.</div>
+  </div>
+
+  <div class="card">
+    <label>Client signature</label>
+    <canvas id="pad"></canvas>
+    <div class="pad-tools">
+      <span class="sub" style="margin:0;">Sign once — stamped on every client signature line.</span>
+      <button type="button" class="ghost" onclick="clearPad()">Clear</button>
+    </div>
+  </div>
+
+  <button id="go" onclick="run()">Generate &amp; file signed documents</button>
+  <div id="status"></div>
+</div>
+
+<div id="modal" class="modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div class="modal-head"><b id="modalTitle"></b><button type="button" class="ghost" onclick="closeModal()">Close</button></div>
+    <div id="modalBody"></div>
+    <a id="modalOpen" target="_blank" rel="noopener">Open in a new tab ↗</a>
+  </div>
+</div>
+
+<script>
+  /* =========================================================================
+     FILL_MAP — where to stamp each field on each PDF.
+     Coordinates use pdf-lib's system: origin BOTTOM-LEFT, y goes UP, units = points,
+     pages are 0-indexed. Derive these for YOUR forms with tools/extract_fields.py.
+
+       sigs:  signature image  -> { p:page, x, y, w:width, h:height }
+       texts: a stamped value  -> { p:page, x, y, f:field [, s:fontSize] }
+              f is one of: name | first | last | dob | date
+
+     Only map CLIENT signature lines. Leave staff/witness/guardian/representative
+     lines unmapped so they stay blank. The keys MUST equal the exact PDF filenames
+     in your TEMPLATE_FOLDER_ID. Replace the example below with your own.
+     ========================================================================= */
+  const FILL_MAP = {
+    "Consent Form.pdf": {
+      sigs: [{ p: 0, x: 120, y: 150, w: 150, h: 28 }],
+      texts: [
+        { p: 0, x: 120, y: 205, f: "name" },
+        { p: 0, x: 400, y: 205, f: "date" }
+      ]
+    },
+    "Intake Form.pdf": {
+      sigs: [{ p: 1, x: 120, y: 120, w: 150, h: 28 }],
+      texts: [
+        { p: 0, x: 150, y: 500, f: "first" },
+        { p: 0, x: 150, y: 470, f: "last" },
+        { p: 0, x: 150, y: 440, f: "dob" },
+        { p: 1, x: 120, y: 95,  f: "date" }
+      ]
+    }
+  };
+
+  /* =========================================================================
+     CLIENT_DATA (optional) — pre-fill DOB + service start date per client so staff
+     don't type them. Key = the client's Drive folder name. Pull these from your
+     records / EHR system. Any client NOT listed here will prompt the staff member
+     to enter the date manually at sign time (see the hybrid logic below).
+     ========================================================================= */
+  const CLIENT_DATA = {
+    // "Jane Doe":  { dob: "01/15/1990", intake: "03/04/2024" },
+    // "John Smith":{ dob: "07/22/1988", intake: "02/11/2024" },
+  };
+
+  // Friendly labels for the preview list (keys MUST match the PDF filenames above).
+  const DOC_LABELS = {
+    "Consent Form.pdf": "Consent Form",
+    "Intake Form.pdf": "Intake Form"
+  };
+  if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/legacy/build/pdf.worker.min.js';
+
+  function gs(fn,...a){return new Promise((res,rej)=>google.script.run.withSuccessHandler(res).withFailureHandler(rej)[fn](...a));}
+  const cleanName=n=>(n||'').replace(/\s*\(.*?\)\s*$/,'').trim();   // strips a trailing "(id)" if present
+  function splitName(n){
+    n=cleanName(n);
+    if(n.includes(',')){const p=n.split(',');return{first:(p[1]||'').trim(),last:(p[0]||'').trim()};}
+    const p=n.split(/\s+/);return{first:p[0]||'',last:p.slice(1).join(' ')};
+  }
+  function lookup(name){return CLIENT_DATA[name]||CLIENT_DATA[cleanName(name)]||null;}
+
+  // ----- client list -----
+  gs('getClients').then(list=>{
+    const s=document.getElementById('client');
+    s.innerHTML='<option value="">— select client —</option>';
+    list.forEach(c=>{const o=document.createElement('option');o.value=c.id;o.textContent=c.name;o.dataset.name=c.name;s.appendChild(o);});
+  }).catch(e=>document.getElementById('client').innerHTML='<option>Error loading clients</option>');
+
+  document.getElementById('client').addEventListener('change',e=>{
+    const name=e.target.selectedOptions[0]?.dataset.name||'';
+    const rec=lookup(name);
+    document.getElementById('ClientName').value=cleanName(name);
+    const dob=document.getElementById('DOB'), sd=document.getElementById('SigDate'),
+          wrap=document.getElementById('dateWrap'), note=document.getElementById('dataNote');
+    // DOB: locked when on record, editable when there's no record
+    if(rec&&rec.dob){ dob.value=rec.dob; dob.readOnly=true; }
+    else { dob.value=''; dob.readOnly=false; }
+    // Hybrid date: auto-fill + hide + lock when on record; otherwise let staff enter it
+    if(rec&&rec.intake){
+      sd.value=rec.intake; sd.readOnly=true; wrap.style.display='none'; note.textContent='';
+    }else{
+      sd.value=''; sd.readOnly=false; wrap.style.display='block';
+      note.textContent='No date on record — enter the service start date to sign.';
+      note.style.color='#7a8a8a';
+    }
+    ensureTemplates().catch(()=>{});   // warm the PDF cache so previews open fast
+  });
+
+  // ----- signature pad -----
+  const pad=document.getElementById('pad'); let ctx,drawing=false,hasInk=false;
+  function fit(){const r=pad.getBoundingClientRect();pad.width=r.width*2;pad.height=r.height*2;ctx=pad.getContext('2d');ctx.scale(2,2);ctx.lineWidth=2.2;ctx.lineCap='round';ctx.strokeStyle='#0b2440';}
+  function P(e){const r=pad.getBoundingClientRect();const t=e.touches?e.touches[0]:e;return{x:t.clientX-r.left,y:t.clientY-r.top};}
+  function start(e){drawing=true;const p=P(e);ctx.beginPath();ctx.moveTo(p.x,p.y);e.preventDefault();}
+  function move(e){if(!drawing)return;const p=P(e);ctx.lineTo(p.x,p.y);ctx.stroke();hasInk=true;e.preventDefault();}
+  function end(){drawing=false;}
+  function clearPad(){ctx.clearRect(0,0,pad.width,pad.height);hasInk=false;}
+  window.addEventListener('load',fit);window.addEventListener('resize',fit);
+  ['mousedown','touchstart'].forEach(ev=>pad.addEventListener(ev,start));
+  ['mousemove','touchmove'].forEach(ev=>pad.addEventListener(ev,move));
+  ['mouseup','touchend','mouseleave'].forEach(ev=>pad.addEventListener(ev,end));
+
+  // crop the signature to its ink bounding box -> {b64,w,h}; null if blank
+  function trimmedSignature(){
+    const w=pad.width,h=pad.height,d=ctx.getImageData(0,0,w,h).data;
+    let minX=w,minY=h,maxX=0,maxY=0,found=false;
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){if(d[(y*w+x)*4+3]>10){found=true;if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;}}
+    if(!found)return null;
+    const cw=maxX-minX+1,chh=maxY-minY+1,c=document.createElement('canvas');
+    c.width=cw;c.height=chh;c.getContext('2d').drawImage(pad,minX,minY,cw,chh,0,0,cw,chh);
+    return {b64:c.toDataURL('image/png').split(',')[1],w:cw,h:chh};
+  }
+
+  // ----- helpers -----
+  const b64ToBytes=b64=>{const bin=atob(b64);const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u;};
+  const bytesToB64=u=>{let s='';const C=0x8000;for(let i=0;i<u.length;i+=C)s+=String.fromCharCode.apply(null,u.subarray(i,i+C));return btoa(s);};
+
+  // load + cache the PDFs once (shared by previews and signing)
+  let TEMPLATES=null;
+  async function ensureTemplates(){ if(!TEMPLATES) TEMPLATES=await gs('getTemplates'); return TEMPLATES; }
+
+  function currentValues(){
+    const fullName=document.getElementById('ClientName').value.trim();
+    const nm=splitName(fullName);
+    return {name:fullName, first:nm.first, last:nm.last,
+            dob:document.getElementById('DOB').value.trim(),
+            date:document.getElementById('SigDate').value.trim()};
+  }
+  function getSig(){ const s=trimmedSignature(); return s?{bytes:b64ToBytes(s.b64),w:s.w,h:s.h}:null; }
+
+  // stamp ONE document -> Uint8Array. sig=null => blank/prefilled only (pre-sign preview).
+  async function buildDoc(name, sig, values){
+    const tpls=await ensureTemplates();
+    const t=tpls.find(x=>x.name===name); if(!t) return null;
+    const {PDFDocument,StandardFonts,rgb}=PDFLib;
+    const doc=await PDFDocument.load(b64ToBytes(t.b64));
+    const map=FILL_MAP[name];
+    const font=await doc.embedFont(StandardFonts.Helvetica);
+    const ink=rgb(0.043,0.137,0.251);
+    if(map){
+      if(sig){ const png=await doc.embedPng(sig.bytes);
+        (map.sigs||[]).forEach(a=>{const pg=doc.getPages()[a.p]; if(!pg)return; const sc=Math.min(a.w/sig.w,a.h/sig.h); pg.drawImage(png,{x:a.x,y:a.y,width:sig.w*sc,height:sig.h*sc});});
+      }
+      (map.texts||[]).forEach(t2=>{const pg=doc.getPages()[t2.p]; if(!pg)return; const v=values[t2.f]; if(!v)return; pg.drawText(String(v),{x:t2.x,y:t2.y,size:t2.s||10,font,color:ink});});
+    }
+    return await doc.save();
+  }
+
+  // ----- document preview list + modal -----
+  function buildDocList(){
+    const dl=document.getElementById('docList'); if(!dl)return; dl.innerHTML='';
+    Object.keys(DOC_LABELS).forEach(name=>{
+      const b=document.createElement('button'); b.type='button'; b.className='docbtn';
+      b.innerHTML='<span>'+DOC_LABELS[name]+'</span><span class="go">Preview ›</span>';
+      b.onclick=()=>preview(name); dl.appendChild(b);
+    });
+  }
+  function openModal(title){ document.getElementById('modalTitle').textContent=title; document.getElementById('modal').style.display='flex'; }
+  function closeModal(){ const o=document.getElementById('modalOpen'); if(o.getAttribute('href')){URL.revokeObjectURL(o.href);} o.style.display='none'; o.removeAttribute('href'); document.getElementById('modal').style.display='none'; }
+
+  async function renderPdf(bytes, container){
+    container.innerHTML='';
+    const pdf=await pdfjsLib.getDocument({data:bytes}).promise;
+    for(let i=1;i<=pdf.numPages;i++){
+      const page=await pdf.getPage(i);
+      const vp=page.getViewport({scale:1.4});
+      const cv=document.createElement('canvas'); cv.className='pdfpage';
+      cv.width=vp.width; cv.height=vp.height; container.appendChild(cv);
+      await page.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
+    }
+  }
+
+  async function preview(name){
+    const body=document.getElementById('modalBody');
+    openModal(DOC_LABELS[name]||name);
+    body.innerHTML='<div class="hint" style="padding:18px;">Loading preview…</div>';
+    try{
+      const sig=hasInk?getSig():null;                          // signed copy if signed, else blank
+      const bytes=await buildDoc(name, sig, currentValues());
+      if(!bytes){ body.innerHTML='<div class="err" style="padding:18px;">Could not load this document.</div>'; return; }
+      await renderPdf(bytes.slice(0), body);                   // pass a copy (pdf.js detaches the buffer)
+      const url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+      const o=document.getElementById('modalOpen'); o.href=url; o.style.display='inline-block';
+    }catch(e){ body.innerHTML='<div class="err" style="padding:18px;">Preview error: '+(e.message||e)+'</div>'; }
+  }
+
+  buildDocList();
+
+  // ----- generate + file ALL signed documents -----
+  async function run(){
+    const st=document.getElementById('status'); st.textContent='';
+    const folder=document.getElementById('client').value;
+    if(!folder){st.className='err';st.textContent='Pick a client first.';return;}
+    const sig=getSig();
+    if(!sig){st.className='err';st.textContent='Please capture the client signature.';return;}
+    const values=currentValues();
+    if(!values.date){st.className='err';st.textContent='Enter the service start date before signing.';return;}
+
+    document.getElementById('go').disabled=true; st.className=''; st.textContent='Loading original PDFs…';
+    try{
+      const signed=[];
+      for(const name in FILL_MAP){
+        st.textContent='Signing '+name+'…';
+        const bytes=await buildDoc(name, sig, values);
+        if(!bytes)continue;
+        signed.push({name:name.replace(/\.pdf$/i,'')+' — signed.pdf', b64:bytesToB64(bytes)});
+      }
+      if(!signed.length){st.className='err';st.textContent='No signable templates found.';document.getElementById('go').disabled=false;return;}
+      st.textContent='Saving to client folder…';
+      const r=await gs('saveSigned',folder,signed);
+      st.className='ok'; st.innerHTML='✓ '+r.count+' documents signed &amp; saved. <a href="'+r.folderUrl+'" target="_blank">Open folder</a>';
+      clearPad();
+    }catch(e){ st.className='err'; st.textContent='Error: '+(e.message||e); }
+    document.getElementById('go').disabled=false;
+  }
+</script>
+</body>
+</html>
